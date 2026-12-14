@@ -1331,6 +1331,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "concord-miu"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "hmac 0.13.0",
+ "md-5",
+ "rand 0.10.3",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "concord-net"
 version = "0.1.0"
 dependencies = [

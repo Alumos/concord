@@ -29,6 +29,7 @@ commit. xtask's
 - mihomo `v1.19.34` (`0455d0d2`), the peer CI fetches (`.github/actions/mihomo`) for the interop job and the
   bench smoke: the first release with the Snell v6 listener (`f1f640b1`). Measurements keep `v1.19.33`.
 - mihomo Alpha `3c0d10a5`, Snell v6 wire/profile and adapter validation (`f1f640b1`, `d569d9eb`).
+- FlMeow mihomo fork `v0.6.2-flmeow.1` (`82a5392`), the Miu v2 protocol owner (`transport/miu/`): framing, padding schemes, the PSK-derived and per-lane profiles, and small-record shaping.
 - mihomo Alpha `3c0d10a5`, the reference for TCP JLS and ShadowQUIC + QUIC JLS (`transport/jls/`, `adapter/outbound/jls.go`, `listener/jls/jls.go`, `listener/inbound/jls.go`, `listener/shadowquic/`, `listener/inbound/shadowquic.go`, `transport/shadowquic/`, `component/ca/keypair.go`, `metacubex/jls-tls` `67adc0e2f796`, and `metacubex/jls-quic-go` `732f2fc9a34d`).
 - mihomo Alpha `3c0d10a5`, the xhttp HTTP/3 client and xhttp server reference (`listener/inbound/vless.go`, `listener/sing_vless/server.go`, `transport/xhttp/`).
 - mihomo Alpha `3c0d10a5`, the VLESS encryption (`decryption`) server reference (`listener/sing_vless/server.go`, `transport/vless/encryption/factory.go`, `server.go`, `common.go`, `key.go`, `xor.go`, and `transport/vless/vision/vision.go`).
@@ -1317,6 +1318,11 @@ each row's value to the code.
 | `mesh::via::PACKET_SLOTS` | `concord_tsnet::BATCH` | B | wireguard-go IdealBatchSize = 128 (`conn/conn.go:19`), the datagrams one receive call takes; one batch of buffers waits for the node's read. |
 | `mesh::via::RECONNECT_MAX` | 5 s | B | Analogue: the `tailscale 20260821153257` mihomo pins caps magicsock's DERP proxy reconnect backoff at 5 s (`wgengine/magicsock/derp.go:559` `backoff.NewBackoff("derp-%d", logf, 5*time.Second)`, resetting when a message is received at `:600`); same cap and reset rule for rebuilding a dropped `dialer-proxy` UDP association. |
 | `mesh::via::RECONNECT_UNIT` | 10 ms | B | Analogue: the `tailscale 20260821153257` mihomo pins computes `min(n² * 10 ms, max)` with 0.5–1.5x jitter (`util/backoff/backoff.go:64-67`, used by `wgengine/magicsock/derp.go:559`); same base unit and formula. |
+| `miu::frame::MAX_BATCH` | 32000 | B | The payload sent as one packet in a stream's DATA phase is two DATA frames: FlMeow mihomo fork `v0.6.2-flmeow.1` `transport/miu/frame.go:26` (`maxBatch = 2 * maxData`). |
+| `miu::frame::RAW_MIN` | 4096 | B | A raw-phase batch below 4096 bytes still goes out as DATA, since a RAW frame takes a record of its own: FlMeow mihomo fork `v0.6.2-flmeow.1` `transport/miu/frame.go:31`. |
+| `miu::frame::SNIFF_LIMIT` | 64 KiB | B | How far into a direction the inner TLS handshake is looked for: FlMeow mihomo fork `v0.6.2-flmeow.1` `transport/miu/frame.go:33` (`sniffLimit = 64 << 10`). |
+| `miu::smallrec::SMALL_LIMIT` | 300 | B | Records whose length field is below 300 get padded, the top of the captured small-record table (20 to 299 bytes): FlMeow mihomo fork `v0.6.2-flmeow.1` `transport/miu/smallrec.go:19`. |
+| `miu::smallrec::PICK_TRIES` | 4 | B | Draws of a small-record length before asking for one at least a PAD header above: FlMeow mihomo fork `v0.6.2-flmeow.1` `transport/miu/smallrec.go:71` (`tries < 4`). |
 | `mesh::via::SLOT` | 4096 | A | The largest datagram on the path: a DNS answer within the 4096-byte EDNS payload RFC 6891 §6.2.5 recommends, above WireGuard's wire MTU of 1360 (tstun TUNToWireMTU(safeTUNMTU), `net/tstun/mtu.go:87`, `:161`). A stream's read takes at most one buffer as well. |
 | `mesh::via::STREAM_SLOTS` | 1 | C | A stream (control, DERP, or one of the node's own to a tailnet address) is read by one Go `Read` at a time, which takes what one buffer holds (`crates/mesh/src/via/pipe.rs` (`Pipe`)); a second buffer would only queue ahead of it. Only a node with a `dialer-proxy` and no direct UDP path carries its peers' traffic this way, through DERP. |
 | `mesh::via::TAILNET_PACKET_SLOTS` | 4 | C | A UDP session to a tailnet address is the node's DNS forwarder asking one question of one resolver (`net/dns/resolver/forwarder.go` `sendUDP`), a session per query (`crates/mesh/src/via/dial.rs::Carry`); `PACKET_SLOTS` would reserve 1 MiB for each. |
@@ -1880,6 +1886,14 @@ tunables. `module::*` covers every constant in that module and its submodules th
 | `mitm::quickjs::bytecode::NO_LIMIT` | QuickJS `JS_SetMemoryLimit`: a limit of zero is none (`quickjs.c`, the `malloc_limit - 1` checks of its allocator) |
 | `mitm::target::HTTPS_PORT` | IANA well-known port for https, 443 (RFC 9110 §4.2.2) |
 | `mitm::target::HTTP_PORT` | IANA well-known port for http, 80 (RFC 9110 §4.2.1) |
+| `miu::frame::FRAME_HEAD` | Miu v2 frame header `kind(1) · len(u16 BE)`, 3 bytes: FlMeow mihomo fork `v0.6.2-flmeow.1` `transport/miu/frame.go:22` |
+| `miu::frame::MAX_DATA` | 16000 payload bytes per DATA frame, so a frame with its header fits one TLS record of at most 2^14 bytes (RFC 8446 §5.1): FlMeow mihomo fork `v0.6.2-flmeow.1` `transport/miu/frame.go:24` |
+| `miu::frame::MAX_SEG` | 1 MiB, the largest raw segment a Miu peer buffers: FlMeow mihomo fork `v0.6.2-flmeow.1` `transport/miu/frame.go:28`, `server.go:43` |
+| `miu::derive::PROFILE_BLOCK` | 128-byte HKDF-SHA256 expand block of the padding-profile v1 derivation, which both sides must reproduce: `crates/miu/testdata/miu-padding-profile-v1.json` (`algorithm.expand_bytes`), FlMeow mihomo fork `v0.6.2-flmeow.1` `transport/miu/derived_padding.go:18` |
+| `miu::derive::PROFILE_BUDGET` | 1984, the padding budget a derived v1 profile may not exceed: `crates/miu/testdata/miu-padding-profile-v1.json` (`constraints.conservative_padding_budget_max`), FlMeow mihomo fork `v0.6.2-flmeow.1` `transport/miu/derived_padding.go:19` |
+| `miu::derive::PSK_MIN_LEN` | 16, the shortest PSK a Miu server accepts after trimming: FlMeow mihomo fork `v0.6.2-flmeow.1` `transport/miu/server.go:31` |
+| `miu::padding::DEFAULT_PADDING0` | 30, the authentication padding when a scheme's item 0 is unusable, item 0 of the default scheme: FlMeow mihomo fork `v0.6.2-flmeow.1` `transport/miu/padding.go:100` |
+| `miu::smallrec::RECORD_OVERHEAD` | 17, what TLS 1.3 adds to a record's plaintext: the content type byte and the 16-byte AEAD tag (RFC 8446 §5.2) |
 | `proxy::masque::datagram::HEADER_MAX` | 9 bytes: RFC 9000 §16 maximum QUIC variable integer width (8), plus the zero Context ID (1) of RFC 9484 §4.4; Quarter Stream ID is defined in RFC 9297 §2.1 |
 | `proxy::naive::h2::CONNECT_WEIGHT` | HTTP/2 weight octet 146 (weight 147) of naiveproxy `d04efe1e`'s CONNECT, on every CONNECT in its recorded frames (`crates/proxy/src/naive/testdata/naiveproxy-h2.txt`): the octet is the weight minus one (RFC 7540 §6.2, RFC 9113 §6.2), and 147 is Chromium's HTTP/2 weight for SPDY priority 3 (quiche `spdy_protocol.cc`, `Spdy3PriorityToHttp2Weight`) |
 | `proxy::naive::h2::MAX_WINDOW` | HTTP/2's largest flow-control window, 2^31 - 1 (RFC 9113 §6.9.1) |

@@ -57,6 +57,7 @@ const LAYERS: &[(&str, Opt, &[&str])] = &[
         &["concord-common", "concord-tls"],
     ),
     ("concord-quic", Opt::Speed, &["concord-common"]),
+    ("concord-miu", Opt::Speed, &[]),
     (
         "concord-mesh",
         Opt::Speed,
