@@ -253,6 +253,177 @@ fn v6_fixed_salt_wire_matches_upstream_alpha() {
 }
 
 #[test]
+fn v6_fixed_salt_wire_matches_sing_snell() {
+    use sha2::{Digest, Sha256};
+    // meowx-core transport/snell/v6_golden_test.go, pinned to sing-snell: salt 0x10..0x1f.
+    const CASES: &[(&str, usize, &str, &str)] = &[
+        (
+            "snell-lab-psk-0123456789abcdef",
+            357791,
+            "baee15cf97f10931ac9da455bd163abf507916e6e24f5295c8c9dac2092ef86c",
+            "9a8532edbb943c639288d036a821f02f9fa9a74774ff2a81a3ce481d7c20a93f",
+        ),
+        (
+            "password",
+            354762,
+            "a1af3bde488275ae6bd83dc7f1400aab374e2a608b957b2cc6cfd5cd23033e59",
+            "0bda02bae50e98561f5dc5880cf80825425c8b207bad6b90305b2477adbcc8bc",
+        ),
+        (
+            "a",
+            356890,
+            "111633002288e09f9633824de09bf99d4da406b688cead6c6d123ca291a614bf",
+            "c2a8ee1007d0faa950c1db7ac0563945509d10e50a32733b4b652bcf5e1182a3",
+        ),
+        (
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            361397,
+            "d33fb0b86d5740b750501f9ad553e4d24b314643d25e1d6a52c51394aa4bfc97",
+            "70b1a66b0a3398d3be5e518a627fafb4c20a9af104d7c6ba48e27f1a72cf2084",
+        ),
+        (
+            "psk-1",
+            357517,
+            "cba03599428dbcc93ffcc177049a42dc0675dda342a133b1a3983468c49e7b20",
+            "b873fba5fad9883aff8cab2340ee9ba49d6883a5126c3e96c617b19a0c48b1b6",
+        ),
+        (
+            "psk-2",
+            353417,
+            "ba628c02e9881262f7790e8c9c63e00ec3c37585f81eaeeda120f82bdb34ed88",
+            "e547555e41e14cc6dd69f873fc83ceb630da9fd5d20394d9cb019034f7fd8e60",
+        ),
+        (
+            "psk-3",
+            354404,
+            "b1408c4b0b53d253aafca7005171e9f39ac06695d54f18b1934b17ee33dc0f46",
+            "63d70d4c439847be89f581e2bafdf10505fe2056d60f35cd0370f61c17da2be3",
+        ),
+        (
+            "psk-4",
+            352898,
+            "cca3448f80848e4066460c31e4768ed7d290ac75dc9bbfe584709ac025304253",
+            "6bbc6ce3a82591579a436536d8e16499eb19b7fc53901c0dc0d6727fba18548b",
+        ),
+        (
+            "psk-5",
+            358449,
+            "aa4cb097610f1bf82b951a5849d8565ac5c198b776caa3ed2a44669a0d52dbdf",
+            "a249ba971e76a4babc122974997a1fa7418c2183809ab2ae9b8dcb7a1da8776f",
+        ),
+        (
+            "psk-6",
+            358378,
+            "fe872498e42138c2ce8b5015229819184f3fc09b9418a3d443f1ed119f1407c2",
+            "ab79acc9058fec693ed2a73b532f24cee0053564d6071fbf543e3e5ba7d86664",
+        ),
+        (
+            "psk-7",
+            359285,
+            "60c8a766173a04a8e2f5211222da38985eddabfd8355ee952111a0dc77771bbe",
+            "cf413b4e34aae0b445ba8922e75667015b9011b9684317cadb03e14d05cdc4b2",
+        ),
+        (
+            "psk-8",
+            356341,
+            "42cfabcd05fceca0e3019b6056d5c83603dd80f67f86e7642208641dcd2a8df0",
+            "ede69a88aa13d05b1dccafafe245eb658c62dedaad853b7148979faf2f7e112a",
+        ),
+        (
+            "psk-9",
+            356699,
+            "8bd0872658e35bd7dc9cb34770a52a92c97d82b0fe261748aff0e1e0684acc0f",
+            "a3a9def8486705cc0b9e58d4eca9e039b62a732e4e9d2c900a1fc41baa3fb7ed",
+        ),
+        (
+            "psk-10",
+            353163,
+            "7a156e71e1ba9438475a5e4d6cfd5920e1dd1817da23a8c25cd90eddc32c534a",
+            "5c9e9a0c15ed77aa0db819b0a76ec8f5c68b0ccc179f565a880eb6a8b11240b8",
+        ),
+        (
+            "psk-11",
+            356861,
+            "5698964de9f9d8e8095a80e22e2d08218091680bba22db1ad75b50c6903a0f4b",
+            "802e0427c4daeea6000ad03b0c05c3d2536b854910ba82fa6756012fc110081d",
+        ),
+        (
+            "psk-12",
+            354471,
+            "621676067506a990aeba718abae1c1464090d0c4cb2e18b0773a7cc2d2c559b1",
+            "56f18909a9baa36ad0bd8954e9b69342dda704b347b03b8001867864ebb1367a",
+        ),
+        (
+            "psk-13",
+            354314,
+            "a4c2fb50cfb160dd69334021644952e1a6e3df702327b5731f5739aeae09e916",
+            "ca44d700086715453458a5634d0b886c8a45dc48a38fd285d4a0a870e1fd3aac",
+        ),
+        (
+            "psk-14",
+            356725,
+            "ec6abf0554b5a22529d132b745dc9ee25fb3a5b863540cf1bdbacaf5e8a489a0",
+            "cf08b9c32e7a7006d831186a0b29c304e4f13d241a66e943391f6182c42bf072",
+        ),
+        (
+            "psk-15",
+            363255,
+            "a31b721a6189853d6aac649e5340abac7d7f82a5a4f1e3e867cedf72b83056c6",
+            "e3433f72c036aee6490c4ad71d5786c0d9b95490ecec9b4112a539c63878e996",
+        ),
+        (
+            "psk-16",
+            356087,
+            "b8ff2a2d61a9edaa34c9ca82db4928fedfa11531f37dca31a97b5bba14f84ce4",
+            "6a1b135a1aa4f1b2965242a576a0870be5c6d214d9dedb82e4f7ff43569d2435",
+        ),
+    ];
+    let write = |psk: &str, name: &str| {
+        let mode = Mode::new(psk, name).unwrap();
+        let mut sealer = Sealer::new(mode, psk.as_bytes()).unwrap();
+        sealer
+            .set_test_salt(psk.as_bytes(), std::array::from_fn(|i| 0x10 + i as u8))
+            .unwrap();
+        let payload =
+            |n: usize, seed: usize| -> Vec<u8> { (0..n).map(|i| (i * 31 + seed) as u8).collect() };
+        let mut wire = Vec::new();
+        for (n, seed) in [(21, 1), (1, 2), (100, 3), (5000, 4), (70_000, 5)] {
+            sealer.seal_stream(&mut wire, &payload(n, seed)).unwrap();
+        }
+        for (n, seed) in [(1200, 6), (1, 7), (65_535, 8)] {
+            sealer.seal_chunk(&mut wire, &payload(n, seed)).unwrap();
+        }
+        sealer.seal_zero(&mut wire).unwrap();
+        sealer.seal_stream(&mut wire, &payload(300, 9)).unwrap();
+        sealer
+            .seal_stream(&mut wire, &payload(200_000, 10))
+            .unwrap();
+        sealer.seal_zero(&mut wire).unwrap();
+        sealer.seal_zero(&mut wire).unwrap();
+        (wire.len(), hex::encode(Sha256::digest(&wire)))
+    };
+    for &(psk, shaped_len, shaped, unshaped) in CASES {
+        assert_eq!(
+            write(psk, "default"),
+            (shaped_len, shaped.into()),
+            "default {psk}"
+        );
+        assert_eq!(
+            write(psk, "unshaped"),
+            (342789, unshaped.into()),
+            "unshaped {psk}"
+        );
+    }
+    assert_eq!(
+        write(CASES[0].0, "unsafe-raw"),
+        (
+            342277,
+            "e71073acaa190a9f20aa6dc4fbd4705f5fd53359fe48e66c30e3e9287cc70ba1".into()
+        )
+    );
+}
+
+#[test]
 fn v6_options_warn_for_older_versions_and_quarantine_oversized_id() {
     use concord_config::{Capabilities, ProxyParse, parse_proxy};
     use serde_json::json;
