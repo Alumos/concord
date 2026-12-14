@@ -4,7 +4,7 @@ mod ss;
 use self::ss::parse_ss;
 mod tls;
 use self::tls::{
-    ech_opts, jls_auth, jls_opts, jls_plugin, plain_tls, reality_opts, shadow_tls_layer, tls_opts,
+    ech_opts, jls_auth, jls_plugin, plain_tls, reality_opts, shadow_tls_layer, tls_opts,
     tls_without_reality,
 };
 mod masque;
@@ -443,10 +443,9 @@ fn parse_tuic(f: &mut Fields<'_>, caps: &Capabilities) -> R<TuicOpts> {
 fn parse_anytls(f: &mut Fields<'_>, caps: &Capabilities) -> R<AnyTlsOpts> {
     let (server, port) = server_port(f)?;
     let password = f.req_string("password")?;
-    let mut tls = tls_without_reality(f, "sni", caps)?;
-    tls.jls = jls_opts(f)?;
+    // FlMeow: anytls also reads `reality-opts`, as meowx-core does.
+    let mut tls = tls_opts(f, "sni", caps)?;
     tls.enabled = true;
-    tls.shadow_tls = shadow_tls_layer(f)?.flatten();
     // mihomo reads these as int; a negative one acts as unset.
     let mut non_negative =
         |key: &str| -> R<u32> { Ok(u32::try_from(f.i64(key)?.max(0)).unwrap_or(u32::MAX)) };
@@ -1002,6 +1001,23 @@ mod tests {
             )
             .contains("short ID")
         );
+    }
+
+    #[test]
+    fn anytls_reads_reality_opts() {
+        let key = "A".repeat(43);
+        let node = json!({"name": "a", "type": "anytls", "server": "x", "port": 1, "password": "p",
+            "client-fingerprint": "chrome",
+            "reality-opts": {"public-key": key, "short-id": "0123abcd"}});
+        let parsed = def(node);
+        assert!(texts(&parsed).is_empty());
+        let ProxyKind::AnyTls(o) = parsed.kind else {
+            panic!("not anytls")
+        };
+        assert!(o.tls.enabled);
+        let reality = o.tls.reality.expect("reality-opts kept");
+        assert_eq!(reality.public_key, key);
+        assert_eq!(reality.short_id, "0123abcd");
     }
 
     #[test]
