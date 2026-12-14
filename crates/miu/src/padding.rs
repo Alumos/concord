@@ -19,7 +19,7 @@ pub enum Size {
     Check,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Scheme {
     raw: Vec<u8>,
     rules: HashMap<String, String>,

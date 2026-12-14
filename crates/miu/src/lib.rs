@@ -5,6 +5,7 @@
 
 mod derive;
 mod frame;
+mod lane;
 mod padding;
 mod smallrec;
 mod smallrec_table;
@@ -14,5 +15,6 @@ pub use frame::{
     FRAME_HEAD, Frame, Kind, MAX_BATCH, MAX_DATA, MAX_SEG, RAW_MIN, SNIFF_LIMIT, append_data,
     append_frame, kv_int, parse_kv, split_frame,
 };
+pub use lane::{DecodeError, Decoder, Event, LaneWriter, settings_text};
 pub use padding::{DEFAULT_SCHEME, Scheme, Size};
 pub use smallrec::{RECORD_OVERHEAD, SMALL_LIMIT, Side, pad_small};
