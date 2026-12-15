@@ -55,6 +55,7 @@ concord-net = { path = "crates/net" }
 concord-tls = { path = "crates/tls" }
 concord-transport = { path = "crates/transport" }
 concord-quic = { path = "crates/quic" }
+concord-miu = { path = "crates/miu" }
 concord-proxy = { path = "crates/proxy" }
 concord-dns = { path = "crates/dns" }
 concord-download = { path = "crates/download" }

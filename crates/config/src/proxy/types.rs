@@ -437,6 +437,20 @@ pub struct AnyTlsOpts {
     pub disable_reuse: bool,
 }
 
+/// FlMeow's Miu v2 outbound (`transport/miu` in FlMeow's mihomo fork).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MiuOpts {
+    pub server: String,
+    pub port: u16,
+    pub psk: String,
+    /// An explicit initial scheme, one line each; empty derives it from the PSK.
+    pub padding_scheme: Vec<String>,
+    pub tls: TlsOpts,
+    /// Seconds an idle lane stays pooled; 0 is the default.
+    pub idle_session_timeout: u32,
+    pub min_idle_session: u32,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Socks5Opts {
     pub server: String,
@@ -664,6 +678,7 @@ pub enum ProxyKind {
     Hysteria2(Box<Hysteria2Opts>),
     Tuic(Box<TuicOpts>),
     AnyTls(Box<AnyTlsOpts>),
+    Miu(Box<MiuOpts>),
     Socks5(Socks5Opts),
     GostRelay(Box<GostRelayOpts>),
     Http(HttpProxyOpts),
@@ -693,6 +708,7 @@ impl ProxyKind {
             ProxyKind::Hysteria2(_) => "hysteria2",
             ProxyKind::Tuic(_) => "tuic",
             ProxyKind::AnyTls(_) => "anytls",
+            ProxyKind::Miu(_) => "miu",
             ProxyKind::Socks5(_) => "socks5",
             ProxyKind::GostRelay(_) => "gost-relay",
             ProxyKind::Http(_) => "http",
@@ -726,6 +742,7 @@ impl ProxyKind {
             ProxyKind::Hysteria2(o) => Some((&o.server, o.port)),
             ProxyKind::Tuic(o) => Some((&o.server, o.port)),
             ProxyKind::AnyTls(o) => Some((&o.server, o.port)),
+            ProxyKind::Miu(o) => Some((&o.server, o.port)),
             ProxyKind::Socks5(o) => Some((&o.server, o.port)),
             ProxyKind::GostRelay(o) => Some((&o.server, o.port)),
             ProxyKind::Http(o) => Some((&o.server, o.port)),

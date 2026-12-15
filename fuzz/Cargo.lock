@@ -871,6 +871,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "concord-miu"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "hmac 0.13.0",
+ "md-5",
+ "rand 0.10.4",
+ "sha2",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "concord-net"
 version = "0.1.0"
 dependencies = [
@@ -930,6 +942,7 @@ dependencies = [
  "chacha20poly1305 0.11.0",
  "concord-common",
  "concord-config",
+ "concord-miu",
  "concord-net",
  "concord-netstack",
  "concord-platform",

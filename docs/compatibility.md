@@ -718,6 +718,18 @@ requests on a new connection before the tunnels) and its tunnel rotation are not
 the network changes, the node drops its HTTP/2 connections without a GOAWAY frame, where Chromium sends one first;
 HTTP/3 connections are closed with a CONNECTION_CLOSE.
 
+### Miu v2 (`type: miu`)
+
+FlMeow's protocol, as its mihomo fork (`transport/miu`) speaks it: streams over a pool of TLS lanes, one stream per
+lane at a time, with the first packets of each lane cut into records of PSK-derived lengths and small records padded
+to lengths seen in real HTTPS. The options are `psk`, `padding-scheme` (one line per item; left out, the scheme is
+derived from the PSK), `sni` (or `servername`), `alpn`, `skip-cert-verify`, `fingerprint`, `client-fingerprint`,
+`ech-opts`, `reality-opts`, `idle-session-timeout` and `udp` (UDP over TCP v2). `vision`, `recv-window`,
+`idle-session-check-interval` and `client-metadata` are read past, as FlMeow's client does.
+
+Not done yet: raw segments (the client declares `raw=0`), warming the pool when streams open in a row
+(`min-idle-session` is read but has no effect), and replaying a stream on a fresh lane when a pooled one turns out dead.
+
 ## Self-Compiled `linux-musl` Builds
 
 Concord does not publish official `linux-musl` release binaries, and default builds keep the platform libc allocator.

@@ -51,6 +51,7 @@ pub const T1_PROXY_TYPES: &[&str] = &[
     "rematch",
     "gost-relay",
     "naive",
+    "miu",
 ];
 pub const T2_PROXY_TYPES: &[&str] = &["tailscale", "easytier", "zerotier", "sudoku", "trusttunnel"];
 
@@ -204,6 +205,7 @@ fn parse_typed(
         "hysteria2" => ProxyKind::Hysteria2(Box::new(parse_hysteria2(f, caps)?)),
         "tuic" => ProxyKind::Tuic(Box::new(parse_tuic(f, caps)?)),
         "anytls" => ProxyKind::AnyTls(Box::new(parse_anytls(f, caps)?)),
+        "miu" => ProxyKind::Miu(Box::new(parse_miu(f, caps)?)),
         "socks5" => ProxyKind::Socks5(parse_socks5(f)?),
         "gost-relay" => ProxyKind::GostRelay(Box::new(gost_relay_opts(f)?)),
         "http" => ProxyKind::Http(parse_http(f)?),
@@ -459,6 +461,37 @@ fn parse_anytls(f: &mut Fields<'_>, caps: &Capabilities) -> R<AnyTlsOpts> {
         tls,
         client_metadata: f.string("client-metadata")?,
         disable_reuse: f.boolean("disable-reuse")?,
+    })
+}
+
+/// FlMeow's `MiuOption` (`adapter/outbound/miu.go`): TLS 1.3 lanes, REALITY optional.
+fn parse_miu(f: &mut Fields<'_>, caps: &Capabilities) -> R<MiuOpts> {
+    let (server, port) = server_port(f)?;
+    let psk = f.req_string("psk")?;
+    let mut tls = tls_opts(f, "sni", caps)?;
+    tls.enabled = true;
+    let servername = f.string("servername")?;
+    if tls.server_name.is_empty() {
+        tls.server_name = servername;
+    }
+    for key in [
+        "vision",
+        "recv-window",
+        "idle-session-check-interval",
+        "client-metadata",
+    ] {
+        f.ignore(key, "Miu v2 does not use it");
+    }
+    let mut non_negative =
+        |key: &str| -> R<u32> { Ok(u32::try_from(f.i64(key)?.max(0)).unwrap_or(u32::MAX)) };
+    Ok(MiuOpts {
+        idle_session_timeout: non_negative("idle-session-timeout")?,
+        min_idle_session: non_negative("min-idle-session")?,
+        server,
+        port,
+        psk,
+        padding_scheme: f.strings("padding-scheme")?,
+        tls,
     })
 }
 
@@ -1018,6 +1051,42 @@ mod tests {
         let reality = o.tls.reality.expect("reality-opts kept");
         assert_eq!(reality.public_key, key);
         assert_eq!(reality.short_id, "0123abcd");
+    }
+
+    #[test]
+    fn miu_reads_flmeow_options() {
+        let key = "A".repeat(43);
+        let node = json!({"name": "m", "type": "miu", "server": "x", "port": 443,
+            "psk": "miu-test-psk-alpha-2026", "servername": "cdn.example",
+            "client-fingerprint": "chrome",
+            "reality-opts": {"public-key": key, "short-id": "0123abcd"},
+            "padding-scheme": ["stop=2", "0=30-30", "1=128-160"],
+            "idle-session-timeout": 90, "min-idle-session": -1});
+        let parsed = def(node);
+        assert!(texts(&parsed).is_empty());
+        let ProxyKind::Miu(o) = parsed.kind else {
+            panic!("not miu")
+        };
+        assert_eq!((o.server.as_str(), o.port), ("x", 443));
+        assert_eq!(o.psk, "miu-test-psk-alpha-2026");
+        assert!(o.tls.enabled);
+        assert_eq!(o.tls.server_name, "cdn.example");
+        assert!(o.tls.reality.is_some());
+        assert_eq!(o.padding_scheme, ["stop=2", "0=30-30", "1=128-160"]);
+        assert_eq!((o.idle_session_timeout, o.min_idle_session), (90, 0));
+    }
+
+    #[test]
+    fn miu_takes_its_compatibility_keys_without_failing() {
+        let node = json!({"name": "m", "type": "miu", "server": "x", "port": 443,
+            "psk": "miu-test-psk-alpha-2026", "sni": "a.example", "servername": "b.example",
+            "vision": true, "recv-window": 8, "idle-session-check-interval": 30,
+            "client-metadata": "m"});
+        let ProxyKind::Miu(o) = def(node).kind else {
+            panic!("not miu")
+        };
+        assert_eq!(o.tls.server_name, "a.example");
+        assert!(o.padding_scheme.is_empty());
     }
 
     #[test]

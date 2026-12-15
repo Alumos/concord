@@ -25,6 +25,7 @@ concord-platform = { workspace = true }
 concord-tls = { workspace = true }
 concord-transport = { workspace = true }
 concord-quic = { workspace = true }
+concord-miu = { workspace = true }
 concord-netstack = { workspace = true }
 tokio = { workspace = true, features = ["fs", "net", "time", "io-util", "macros", "rt", "sync"] }
 tokio-util = { workspace = true }
