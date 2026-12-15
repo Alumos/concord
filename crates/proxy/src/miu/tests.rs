@@ -6,7 +6,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio_util::sync::CancellationToken;
 
 use super::pool::{Lane, LaneConn, Pool};
-use super::pump::{Redial, Shared, StreamOpts, run};
+use super::pump::{Redial, RedialFut, Shared, StreamOpts, run};
 use super::{Base, PREAUTH_TTL, WARM_LANE_IDLE};
 use crate::addr_codec::SOCKS;
 
@@ -184,7 +184,8 @@ async fn a_dead_pooled_lane_replays_opening_bytes_on_a_fresh_lane() {
     let (fresh_client, mut fresh_server) = tokio::io::duplex(1 << 20);
     let shared = shared();
     let (mut app, pipe) = tokio::io::duplex(MAX_BATCH);
-    let redial: Redial = Box::new(move || Box::pin(async move { Ok(lane(fresh_client)) }));
+    let redial: Redial =
+        Box::new(move || -> RedialFut { Box::pin(async move { Ok(lane(fresh_client)) }) });
     let pump = run(
         shared.clone(),
         lane(dead_client),

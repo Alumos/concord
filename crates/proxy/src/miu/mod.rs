@@ -22,7 +22,7 @@ use rand::RngExt;
 use tokio_util::sync::CancellationToken;
 
 use self::pool::{Lane, LaneConn, Pool};
-use self::pump::{Redial, Shared, StreamOpts};
+use self::pump::{Redial, RedialFut, Shared, StreamOpts};
 use self::stream::MiuStream;
 use crate::addr_codec::SOCKS;
 use crate::ctx::{BuildCtx, BuildError};
@@ -118,7 +118,7 @@ impl Miu {
             let shared = self.shared.clone();
             let env = cx.env.clone();
             let initiator = cx.initiator;
-            Box::new(move || {
+            Box::new(move || -> RedialFut {
                 Box::pin(async move {
                     let cx = DialCx::new(&env, initiator, None);
                     dial_lane(&link, &token, &shared, &cx).await

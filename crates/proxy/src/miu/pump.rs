@@ -18,8 +18,8 @@ use tokio_util::sync::CancellationToken;
 use super::pool::{Lane, Pool};
 use super::{ABORT_DRAIN, Base, FIRST_PAYLOAD_WAIT, HOLD_WAIT, REPLAY_LIMIT};
 
-pub(super) type Redial =
-    Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = io::Result<Lane>> + Send>> + Send>;
+pub(super) type RedialFut = Pin<Box<dyn Future<Output = io::Result<Lane>> + Send>>;
+pub(super) type Redial = Box<dyn FnOnce() -> RedialFut + Send>;
 
 #[derive(Clone)]
 pub(super) struct Shared {
