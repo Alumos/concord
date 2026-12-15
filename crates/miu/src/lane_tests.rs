@@ -106,6 +106,7 @@ fn drain(decoder: &mut Decoder, data: &mut Vec<u8>, seen: &mut Vec<String>) {
     while let Some(event) = decoder.next_event().unwrap() {
         match event {
             Event::Data(chunk) => data.extend_from_slice(chunk),
+            Event::Raw(n) => seen.push(format!("raw {n}")),
             Event::ServerSettings { raw, idle } => seen.push(format!("settings {raw} {idle:?}")),
             Event::UpdatePadding(scheme) => seen.push(format!("padding {}", scheme.stop())),
             Event::End => seen.push("end".into()),
@@ -134,9 +135,33 @@ fn frames_decode_whether_whole_or_byte_by_byte() {
 }
 
 #[test]
+fn a_client_decodes_raw_frames_and_refuses_bad_lengths() {
+    let mut lane = lane("stop=1\n0=30-30");
+    lane.flush_prefix(&mut rand::rng()).unwrap();
+    let rec = lane.raw_header(8192, &mut rand::rng());
+    let mut dec = Decoder::default();
+    dec.feed(&rec);
+    assert_eq!(dec.next_event(), Ok(Some(Event::Raw(8192))));
+
+    for payload in [
+        &[0u8; 0][..],
+        &[0u8; 4][..],
+        &((crate::MAX_SEG as u32) + 1).to_be_bytes()[..],
+    ] {
+        let mut decoder = Decoder::default();
+        let mut b = Vec::new();
+        append_frame(&mut b, Kind::Raw, payload);
+        decoder.feed(&b);
+        assert!(matches!(
+            decoder.next_event(),
+            Err(DecodeError::InvalidRawLen(_))
+        ));
+    }
+}
+
+#[test]
 fn a_client_refuses_frames_only_a_server_takes() {
     for (kind, error) in [
-        (Kind::Raw, DecodeError::UnexpectedRaw),
         (Kind::Open, DecodeError::UnexpectedFrame(4)),
         (Kind::Settings, DecodeError::UnexpectedFrame(1)),
     ] {

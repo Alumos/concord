@@ -3,7 +3,7 @@
 
 use rand::Rng;
 
-use crate::frame::{FRAME_HEAD, Kind, append_frame, kv_int, parse_kv};
+use crate::frame::{FRAME_HEAD, Kind, MAX_SEG, append_frame, kv_int, parse_kv};
 use crate::padding::{Scheme, Size};
 use crate::smallrec::{Side, pad_small};
 
@@ -110,6 +110,13 @@ impl LaneWriter {
         self.write(padded)
     }
 
+    /// Record announcing a raw segment of `raw_len` bytes that follows directly on TCP.
+    pub fn raw_header<R: Rng + ?Sized>(&mut self, raw_len: u32, rng: &mut R) -> Vec<u8> {
+        let mut frame = Vec::with_capacity(FRAME_HEAD + 4);
+        append_frame(&mut frame, Kind::Raw, &raw_len.to_be_bytes());
+        self.unshaped(frame, rng)
+    }
+
     /// The pending prefix on its own, when nothing else came to carry it.
     pub fn flush_prefix<R: Rng + ?Sized>(&mut self, rng: &mut R) -> Option<Vec<u8>> {
         self.unauthed().then(|| self.unshaped(Vec::new(), rng))
@@ -129,8 +136,8 @@ impl LaneWriter {
 pub enum DecodeError {
     #[error("miu: unexpected frame type {0}")]
     UnexpectedFrame(u8),
-    #[error("miu: unexpected RAW frame")]
-    UnexpectedRaw,
+    #[error("miu: invalid RAW length {0}")]
+    InvalidRawLen(usize),
 }
 
 /// What a client lane reads.
@@ -138,6 +145,8 @@ pub enum DecodeError {
 pub enum Event<'a> {
     /// Some of the payload of a DATA frame, in order.
     Data(&'a [u8]),
+    /// `n` raw bytes follow directly on the outer TCP socket outside TLS.
+    Raw(usize),
     /// The server has finished this direction of the stream.
     End,
     /// The server's settings: whether it takes raw segments, and how long it keeps an idle lane.
@@ -181,14 +190,10 @@ impl Decoder {
                 return Ok(None);
             };
             let len = usize::from(u16::from_be_bytes([hi, lo]));
-            match Kind::from_byte(kind) {
-                Some(Kind::Data) => {
-                    self.start += FRAME_HEAD;
-                    self.data_left = len;
-                    continue;
-                }
-                Some(Kind::Raw) => return Err(DecodeError::UnexpectedRaw),
-                _ => {}
+            if let Some(Kind::Data) = Kind::from_byte(kind) {
+                self.start += FRAME_HEAD;
+                self.data_left = len;
+                continue;
             }
             let Some(body) = buffered.get(FRAME_HEAD..FRAME_HEAD + len) else {
                 return Ok(None);
@@ -196,6 +201,20 @@ impl Decoder {
             let event = match Kind::from_byte(kind) {
                 Some(Kind::Pad) => None,
                 Some(Kind::End) => Some(Event::End),
+                Some(Kind::Raw) => {
+                    let Some(&[b0, b1, b2, b3]) = body.first_chunk::<4>() else {
+                        return Err(DecodeError::InvalidRawLen(len));
+                    };
+                    if len != 4 {
+                        return Err(DecodeError::InvalidRawLen(len));
+                    }
+                    let n = usize::try_from(u32::from_be_bytes([b0, b1, b2, b3]))
+                        .map_err(|_| DecodeError::InvalidRawLen(len))?;
+                    if n == 0 || n > MAX_SEG {
+                        return Err(DecodeError::InvalidRawLen(n));
+                    }
+                    Some(Event::Raw(n))
+                }
                 Some(Kind::ServerSettings) => {
                     let kv = parse_kv(&String::from_utf8_lossy(body));
                     let raw = kv.get("raw").is_some_and(|v| v == "1");

@@ -1,5 +1,5 @@
 //! FlMeow's Miu v2 outbound: streams over a pool of TLS lanes, one stream per lane
-//! at a time, shaped by `concord-miu`. Raw segments (Phase 2) are not offered.
+//! at a time, shaped by `concord-miu`, with `raw=1` zero-copy bypass on aligned TLS 1.3.
 
 mod pool;
 mod pump;
@@ -13,15 +13,16 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use concord_common::{
-    Address, BoxStream, DialCx, Outbound, OutboundInfo, OutboundKind, PacketSession, Tasks,
+    Address, BoxStream, DialCx, Initiator, Outbound, OutboundInfo, OutboundKind, PacketSession,
+    Tasks,
 };
 use concord_config::proxy::{MiuOpts, ProxyDef};
 use concord_miu::{LaneWriter, MAX_BATCH, Scheme};
 use rand::RngExt;
 use tokio_util::sync::CancellationToken;
 
-use self::pool::{Lane, Pool};
-use self::pump::Shared;
+use self::pool::{Lane, LaneConn, Pool};
+use self::pump::{Redial, Shared};
 use self::stream::MiuStream;
 use crate::addr_codec::SOCKS;
 use crate::ctx::{BuildCtx, BuildError};
@@ -34,10 +35,15 @@ const LANE_IDLE: Duration = Duration::from_secs(30);
 const WARM_LANE_IDLE: Duration = Duration::from_secs(120);
 const WARM_LANES: usize = 8;
 const MAX_IDLE_LANES: usize = 32;
+const DEFAULT_MIN_IDLE: usize = 1;
+const PREAUTH_TTL: Duration = Duration::from_secs(55);
+const LANE_BURST_WINDOW: Duration = Duration::from_secs(10);
 const PEER_IDLE_FLOOR: Duration = Duration::from_secs(10);
 const PEER_IDLE_MARGIN: Duration = Duration::from_secs(5);
 const FIRST_PAYLOAD_WAIT: Duration = Duration::from_millis(10);
+const HOLD_WAIT: Duration = Duration::from_millis(20);
 const ABORT_DRAIN: Duration = Duration::from_secs(3);
+const REPLAY_LIMIT: usize = 64 << 10;
 
 /// The scheme new lanes start from. `derived` while it is the PSK's own, so each
 /// lane draws one of its own from that family.
@@ -48,36 +54,77 @@ struct Base {
 
 struct Miu {
     info: OutboundInfo,
-    link: Link,
+    link: Arc<Link>,
     token: [u8; 32],
     shared: Shared,
     tasks: Tasks,
 }
 
+async fn dial_lane(
+    link: &Link,
+    token: &[u8; 32],
+    shared: &Shared,
+    cx: &DialCx<'_>,
+) -> io::Result<Lane> {
+    let conn = LaneConn::Tls(link.open_tls(cx).await?);
+    let can_raw = conn.can_raw();
+    let base = shared.base.load_full();
+    let mut rng = rand::rng();
+    let scheme = if base.derived {
+        let nonce: [u8; 16] = rng.random();
+        concord_miu::derive_lane_scheme(token, &nonce).unwrap_or_else(|_| base.scheme.clone())
+    } else {
+        base.scheme.clone()
+    };
+    let writer = LaneWriter::client(token, &base.scheme, scheme, can_raw, &mut rng);
+    Ok(Lane::new(conn, writer))
+}
+
 impl Miu {
-    async fn dial(&self, cx: &DialCx<'_>) -> io::Result<Lane> {
-        let conn = self.link.open(cx).await?;
-        let base = self.shared.base.load_full();
-        let mut rng = rand::rng();
-        let scheme = if base.derived {
-            let nonce: [u8; 16] = rng.random();
-            concord_miu::derive_lane_scheme(&self.token, &nonce)
-                .unwrap_or_else(|_| base.scheme.clone())
-        } else {
-            base.scheme.clone()
-        };
-        let writer = LaneWriter::client(&self.token, &base.scheme, scheme, false, &mut rng);
-        Ok(Lane::new(conn, writer))
+    fn prewarm(&self, cx: &DialCx<'_>, count: usize) {
+        for _ in 0..count {
+            let link = self.link.clone();
+            let token = self.token;
+            let shared = self.shared.clone();
+            let env = cx.env.clone();
+            self.tasks.spawn(async move {
+                let cx = DialCx::new(&env, Initiator::Direct, None);
+                let lane = dial_lane(&link, &token, &shared, &cx).await.ok();
+                shared.pool.finish_prewarm(lane);
+            });
+        }
     }
 
-    async fn open(&self, cx: &DialCx<'_>, dst: &Address) -> io::Result<BoxStream> {
+    async fn open(&self, cx: &DialCx<'_>, dst: &Address, allow_raw: bool) -> io::Result<BoxStream> {
         let mut open = Vec::new();
         SOCKS.write(dst, &mut open)?;
         let pooled = cx.barred().is_none();
-        let lane = match pooled.then(|| self.shared.pool.take()).flatten() {
-            Some(lane) => lane,
-            None => self.dial(cx).await?,
+        let (lane, from_pool) = match pooled.then(|| self.shared.pool.take()).flatten() {
+            Some(lane) => (lane, true),
+            None => (
+                dial_lane(&self.link, &self.token, &self.shared, cx).await?,
+                false,
+            ),
         };
+        if pooled {
+            let need = self.shared.pool.note_open();
+            if need > 0 {
+                self.prewarm(cx, need);
+            }
+        }
+        let redial: Option<Redial> = from_pool.then(|| {
+            let link = self.link.clone();
+            let token = self.token;
+            let shared = self.shared.clone();
+            let env = cx.env.clone();
+            let initiator = cx.initiator;
+            Box::new(move || {
+                Box::pin(async move {
+                    let cx = DialCx::new(&env, initiator, None);
+                    dial_lane(&link, &token, &shared, &cx).await
+                })
+            }) as Redial
+        });
         let (app, pipe) = tokio::io::duplex(MAX_BATCH);
         let gone = CancellationToken::new();
         self.tasks.spawn(pump::run(
@@ -87,6 +134,8 @@ impl Miu {
             gone.clone(),
             open,
             pooled,
+            allow_raw,
+            redial,
         ));
         Ok(Box::new(MiuStream::new(app, gone)))
     }
@@ -99,7 +148,7 @@ impl Outbound for Miu {
     }
 
     async fn connect(&self, cx: &DialCx<'_>, dst: &Address) -> io::Result<BoxStream> {
-        self.open(cx, dst).await
+        self.open(cx, dst, true).await
     }
 
     async fn associate(
@@ -107,7 +156,7 @@ impl Outbound for Miu {
         cx: &DialCx<'_>,
         hint: &Address,
     ) -> io::Result<Arc<dyn PacketSession>> {
-        let stream = self.open(cx, &uot::destination(UOT_VERSION)).await?;
+        let stream = self.open(cx, &uot::destination(UOT_VERSION), false).await?;
         uot::session(stream, UOT_VERSION, hint, &self.tasks)
     }
 
@@ -144,10 +193,14 @@ pub(crate) fn build(
     let base = base_scheme(opts, &token)?;
     let mut tls = opts.tls.clone();
     tls.enabled = true;
-    let link = simple_link(def, &opts.server, opts.port, &tls, ctx)?;
+    let link = Arc::new(simple_link(def, &opts.server, opts.port, &tls, ctx)?);
     let lane_idle = match opts.idle_session_timeout {
         0 => LANE_IDLE,
         seconds => Duration::from_secs(u64::from(seconds)),
+    };
+    let min_idle = match opts.min_idle_session {
+        0 => DEFAULT_MIN_IDLE,
+        n => usize::try_from(n).unwrap_or(MAX_IDLE_LANES),
     };
     Ok(Arc::new(Miu {
         info: link
@@ -155,7 +208,7 @@ pub(crate) fn build(
             .info(OutboundKind::Miu, &opts.server, opts.port, def.common.udp),
         link,
         token,
-        shared: Shared::new(Pool::new(lane_idle), base),
+        shared: Shared::new(Pool::new(lane_idle, min_idle), base),
         tasks: ctx.tasks.clone(),
     }))
 }

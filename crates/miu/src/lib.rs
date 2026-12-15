@@ -7,6 +7,7 @@ mod derive;
 mod frame;
 mod lane;
 mod padding;
+mod scan;
 mod smallrec;
 mod smallrec_table;
 
@@ -17,4 +18,5 @@ pub use frame::{
 };
 pub use lane::{DecodeError, Decoder, Event, LaneWriter, settings_text};
 pub use padding::{DEFAULT_SCHEME, Scheme, Size};
+pub use scan::{RecScan, StreamTlsState, is_tls13_server_hello};
 pub use smallrec::{RECORD_OVERHEAD, SMALL_LIMIT, Side, pad_small};
