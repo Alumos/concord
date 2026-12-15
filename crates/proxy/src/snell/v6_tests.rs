@@ -403,6 +403,11 @@ fn v6_fixed_salt_wire_matches_sing_snell() {
         (wire.len(), hex::encode(Sha256::digest(&wire)))
     };
     for &(psk, shaped_len, shaped, unshaped) in CASES {
+        // sing-snell seals with any PSK; Concord takes 12 to 255 bytes (`concord_config::protocol::snell_v6`).
+        if psk.len() < 12 {
+            assert!(Mode::new(psk, "default").is_err(), "{psk}");
+            continue;
+        }
         assert_eq!(
             write(psk, "default"),
             (shaped_len, shaped.into()),
