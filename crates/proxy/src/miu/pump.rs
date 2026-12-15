@@ -71,23 +71,37 @@ impl ReplayState {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct StreamOpts {
+    pub(super) open: Vec<u8>,
+    pub(super) pooled: bool,
+    pub(super) allow_raw: bool,
+}
+
+struct IoBufs<'a> {
+    app_r: &'a mut ReadHalf<DuplexStream>,
+    app_w: &'a mut WriteHalf<DuplexStream>,
+    up: &'a mut [u8],
+    down: &'a mut [u8],
+}
+
 pub(super) async fn run(
     shared: Shared,
     mut lane: Lane,
     pipe: DuplexStream,
     gone: CancellationToken,
-    open: Vec<u8>,
-    pooled: bool,
-    allow_raw: bool,
+    opts: StreamOpts,
     redial: Option<Redial>,
 ) {
     let (mut app_r, mut app_w) = tokio::io::split(pipe);
-    let reusable = match relay_or_replay(
-        &shared, &mut lane, &mut app_r, &mut app_w, &gone, &open, allow_raw, redial,
-    )
-    .await
-    {
+    let mut up = vec![0; MAX_BATCH];
+    let mut down = vec![0; MAX_BATCH];
+    let mut io = IoBufs {
+        app_r: &mut app_r,
+        app_w: &mut app_w,
+        up: &mut up,
+        down: &mut down,
+    };
+    let reusable = match relay_or_replay(&shared, &mut lane, &mut io, &gone, &opts, redial).await {
         Ok(Outcome::Done) => true,
         Ok(Outcome::AppGone { up_done, down_done }) => {
             tokio::time::timeout(ABORT_DRAIN, abort(&shared, &mut lane, up_done, down_done))
@@ -96,42 +110,31 @@ pub(super) async fn run(
         }
         Err(_) => false,
     };
-    if reusable && pooled {
+    if reusable && opts.pooled {
         lane.used = true;
         shared.pool.put(lane);
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn relay_or_replay(
     shared: &Shared,
     lane: &mut Lane,
-    app_r: &mut ReadHalf<DuplexStream>,
-    app_w: &mut WriteHalf<DuplexStream>,
+    io: &mut IoBufs<'_>,
     gone: &CancellationToken,
-    open: &[u8],
-    allow_raw: bool,
+    opts: &StreamOpts,
     redial: Option<Redial>,
 ) -> io::Result<Outcome> {
     let mut replay = redial.map(ReplayState::new);
-    let mut up = vec![0; MAX_BATCH];
-    let mut down = vec![0; MAX_BATCH];
-
-    let (initial_len, mut up_done) = read_initial(app_r, &mut up, &mut replay).await;
-    let initial = up.get(..initial_len).unwrap_or_default();
+    let (initial_len, mut up_done) = read_initial(io.app_r, io.up, &mut replay).await;
+    let initial = io.up.get(..initial_len).unwrap_or_default().to_vec();
 
     let first_run = run_on_lane(
         shared,
         lane,
-        app_r,
-        app_w,
+        io,
         gone,
-        open,
-        initial,
-        up_done,
-        allow_raw,
-        &mut up,
-        &mut down,
+        opts,
+        (&initial, up_done),
         &mut replay,
     )
     .await;
@@ -150,36 +153,26 @@ async fn relay_or_replay(
     run_on_lane(
         shared,
         lane,
-        app_r,
-        app_w,
+        io,
         gone,
-        open,
-        &state.buf,
-        up_done,
-        allow_raw,
-        &mut up,
-        &mut down,
+        opts,
+        (&state.buf, up_done),
         &mut no_replay,
     )
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn run_on_lane(
     shared: &Shared,
     lane: &mut Lane,
-    app_r: &mut ReadHalf<DuplexStream>,
-    app_w: &mut WriteHalf<DuplexStream>,
+    io: &mut IoBufs<'_>,
     gone: &CancellationToken,
-    open: &[u8],
-    initial: &[u8],
-    mut up_done: bool,
-    allow_raw: bool,
-    up: &mut [u8],
-    down: &mut [u8],
+    opts: &StreamOpts,
+    opening: (&[u8], bool),
     replay: &mut Option<ReplayState>,
 ) -> io::Result<Outcome> {
-    let can_raw = allow_raw && lane.conn.can_raw();
+    let (initial, mut up_done) = opening;
+    let can_raw = opts.allow_raw && lane.conn.can_raw();
     let tls_state = StreamTlsState::new();
     let mut up_scan = if can_raw {
         RecScan::new(tls_state.clone(), true)
@@ -194,7 +187,7 @@ async fn run_on_lane(
     if can_raw && !initial.is_empty() {
         up_scan.feed(initial);
     }
-    send_open(lane, open, initial, up_done).await?;
+    send_open(lane, &opts.open, initial, up_done).await?;
 
     let mut down_done = false;
     let mut raw_up = can_raw && lane.peer_raw && up_scan.is_ready();
@@ -208,7 +201,7 @@ async fn run_on_lane(
             () = sleep_opt(hold_deadline), if !hold.is_empty() => {
                 flush_hold(lane, &mut hold, &mut hold_deadline, &mut frames).await?;
             }
-            read = app_r.read(up), if !up_done => match read {
+            read = io.app_r.read(io.up), if !up_done => match read {
                 Ok(0) | Err(_) => {
                     up_done = true;
                     if let Some(state) = replay.as_mut() {
@@ -218,7 +211,7 @@ async fn run_on_lane(
                     send_unshaped(lane, end_frame(Kind::End)).await?;
                 }
                 Ok(n) => {
-                    let chunk = up.get(..n).unwrap_or_default();
+                    let chunk = io.up.get(..n).unwrap_or_default();
                     if let Some(state) = replay.as_mut()
                         && !state.record(chunk)
                     {
@@ -247,17 +240,17 @@ async fn run_on_lane(
                     }
                 }
             },
-            read = lane.conn.read(down), if !down_done => {
+            read = lane.conn.read(io.down), if !down_done => {
                 let n = read?;
                 if n == 0 {
                     return Err(io::ErrorKind::UnexpectedEof.into());
                 }
-                lane.decoder.feed(down.get(..n).unwrap_or_default());
-                match deliver(shared, lane, app_w, &mut down_scan, can_raw, replay).await? {
+                lane.decoder.feed(io.down.get(..n).unwrap_or_default());
+                match deliver(shared, lane, io.app_w, &mut down_scan, can_raw, replay).await? {
                     Delivered::More => {}
                     Delivered::End => {
                         down_done = true;
-                        let _ = app_w.shutdown().await;
+                        let _ = io.app_w.shutdown().await;
                     }
                     Delivered::AppGone => return Ok(Outcome::AppGone { up_done, down_done }),
                 }

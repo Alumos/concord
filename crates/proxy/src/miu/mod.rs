@@ -22,7 +22,7 @@ use rand::RngExt;
 use tokio_util::sync::CancellationToken;
 
 use self::pool::{Lane, LaneConn, Pool};
-use self::pump::{Redial, Shared};
+use self::pump::{Redial, Shared, StreamOpts};
 use self::stream::MiuStream;
 use crate::addr_codec::SOCKS;
 use crate::ctx::{BuildCtx, BuildError};
@@ -132,9 +132,11 @@ impl Miu {
             lane,
             pipe,
             gone.clone(),
-            open,
-            pooled,
-            allow_raw,
+            StreamOpts {
+                open,
+                pooled,
+                allow_raw,
+            },
             redial,
         ));
         Ok(Box::new(MiuStream::new(app, gone)))

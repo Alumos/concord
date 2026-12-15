@@ -6,7 +6,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio_util::sync::CancellationToken;
 
 use super::pool::{Lane, LaneConn, Pool};
-use super::pump::{Redial, Shared, run};
+use super::pump::{Redial, Shared, StreamOpts, run};
 use super::{Base, PREAUTH_TTL, WARM_LANE_IDLE};
 use crate::addr_codec::SOCKS;
 
@@ -103,9 +103,11 @@ async fn a_stream_opens_relays_and_returns_its_lane() {
         lane(client),
         pipe,
         CancellationToken::new(),
-        open_payload(),
-        true,
-        true,
+        StreamOpts {
+            open: open_payload(),
+            pooled: true,
+            allow_raw: true,
+        },
         None,
     );
     let app_side = async {
@@ -150,9 +152,11 @@ async fn a_dropped_stream_is_reset_and_drained_before_its_lane_returns() {
         lane(client),
         pipe,
         gone.clone(),
-        open_payload(),
-        true,
-        true,
+        StreamOpts {
+            open: open_payload(),
+            pooled: true,
+            allow_raw: true,
+        },
         None,
     );
     let server_side = async {
@@ -186,9 +190,11 @@ async fn a_dead_pooled_lane_replays_opening_bytes_on_a_fresh_lane() {
         lane(dead_client),
         pipe,
         CancellationToken::new(),
-        open_payload(),
-        true,
-        true,
+        StreamOpts {
+            open: open_payload(),
+            pooled: true,
+            allow_raw: true,
+        },
         Some(redial),
     );
     let app_side = async {
@@ -230,9 +236,11 @@ async fn a_raw_downlink_segment_is_relayed_and_the_lane_stays_reusable() {
         lane_with_raw(client, Some(raw_client)),
         pipe,
         CancellationToken::new(),
-        open_payload(),
-        true,
-        true,
+        StreamOpts {
+            open: open_payload(),
+            pooled: true,
+            allow_raw: true,
+        },
         None,
     );
     let raw_payload = vec![0xAB; 5000];
