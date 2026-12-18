@@ -194,6 +194,12 @@ pub trait Outbound: Send + Sync + 'static {
     async fn resolve_udp(&self, _cx: &DialCx<'_>, _host: &str) -> Option<io::Result<UdpIp>> {
         None
     }
+
+    /// Direct TCP handshake probe to this node's own server when it is a
+    /// non-chained TCP-based proxy; `None` falls back to HTTP URL testing.
+    async fn tcp_ping(&self, _cx: &DialCx<'_>) -> Option<io::Result<()>> {
+        None
+    }
 }
 
 #[derive(Clone, Debug, Default)]

@@ -20,6 +20,7 @@ use crate::smart::answered;
 
 const ROUND_CONCURRENCY: usize = 10;
 const HEAD_LIMIT: usize = 10 << 20;
+const TCP_TEST_URL: &str = "tcp://";
 
 /// What Go's http.Client adds to a HEAD request on its own.
 fn head_headers() -> [(String, String); 1] {
@@ -152,7 +153,13 @@ impl Outbounds {
         expected: &StatusRanges,
         deadline: Instant,
     ) -> Result<(u16, bool), String> {
-        let target = Target::parse(url).map_err(|err| err.to_string())?;
+        let tcp_ping = url == TCP_TEST_URL;
+        let effective_url: &str = if tcp_ping {
+            &self.shared.default_url
+        } else {
+            url
+        };
+        let target = Target::parse(effective_url).map_err(|err| err.to_string())?;
         let unified = self.shared.defaults.unified_delay();
         let mut started = Instant::now();
         let dst = target.address();
@@ -169,6 +176,12 @@ impl Outbounds {
         };
         let env = self.env();
         let cx = DialCx::new(&env, Initiator::Other, Some(deadline));
+        if tcp_ping && let Some(res) = leaf.tcp_ping(&cx).await {
+            res.map_err(|err| err.to_string())?;
+            let millis = started.elapsed().as_millis().min(u128::from(u16::MAX));
+            let delay = u16::try_from(millis).unwrap_or(u16::MAX).max(1);
+            return Ok((delay, true));
+        }
         let kind = leaf.info().kind;
         let io = match leaf.connect(&cx, &dst).await {
             Ok(io) => self.watch_first_write(&chain, kind, io),
@@ -209,9 +222,9 @@ impl Outbounds {
                     status = response.status;
                     started = second;
                 }
-                Err(err) if url.starts_with("http://") => {
+                Err(err) if effective_url.starts_with("http://") => {
                     tracing::warn!(
-                        "{} failed to get the second response from {url}: {err}; HTTPS is more reliable for health checks",
+                        "{} failed to get the second response from {effective_url}: {err}; HTTPS is more reliable for health checks",
                         node.name()
                     );
                 }

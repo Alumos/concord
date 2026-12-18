@@ -1,7 +1,13 @@
+use std::io;
 use std::sync::Arc;
 
-use concord_common::{Outbound, OutboundKind};
+use async_trait::async_trait;
+use concord_common::{
+    Address, BoxStream, DialCx, Initiator, Network, Outbound, OutboundInfo, OutboundKind,
+    PacketSession, Rematch, UdpIp, UdpTarget,
+};
 use concord_config::proxy::{ProxyDef, ProxyKind};
+use concord_net::dial_tcp;
 
 use crate::ctx::{BuildCtx, BuildError};
 use crate::direct::{self, Direct};
@@ -15,9 +21,127 @@ pub fn build_outbound(def: &ProxyDef, ctx: &BuildCtx) -> Result<Arc<dyn Outbound
     if outbound.info().kind == OutboundKind::Rematch {
         return Ok(outbound);
     }
-    match def.smux.as_ref().filter(|smux| smux.enabled) {
-        Some(smux) => crate::smux::wrap(outbound, smux, &ctx.tasks),
-        None => Ok(outbound),
+    let outbound = match def.smux.as_ref().filter(|smux| smux.enabled) {
+        Some(smux) => crate::smux::wrap(outbound, smux, &ctx.tasks)?,
+        None => outbound,
+    };
+    Ok(maybe_wrap_tcp_ping(outbound, def))
+}
+
+fn supports_tcp_ping(kind: OutboundKind) -> bool {
+    matches!(
+        kind,
+        OutboundKind::Shadowsocks
+            | OutboundKind::ShadowsocksR
+            | OutboundKind::Snell
+            | OutboundKind::Socks5
+            | OutboundKind::GostRelay
+            | OutboundKind::Http
+            | OutboundKind::Vmess
+            | OutboundKind::Vless
+            | OutboundKind::Trojan
+            | OutboundKind::Ssh
+            | OutboundKind::Mieru
+            | OutboundKind::AnyTls
+            | OutboundKind::Miu
+            | OutboundKind::Naive
+    )
+}
+
+fn parse_tcp_ping_addr(addr: &str) -> Option<Address> {
+    let (host, port_str) = addr.rsplit_once(':')?;
+    let port = port_str.parse::<u16>().ok().filter(|port| *port > 0)?;
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap_or(host);
+    if bare.is_empty() || (bare.contains(':') && !host.starts_with('[')) {
+        return None;
+    }
+    Some(Address::new(host, port))
+}
+
+fn maybe_wrap_tcp_ping(outbound: Arc<dyn Outbound>, def: &ProxyDef) -> Arc<dyn Outbound> {
+    if !def.common.dialer_proxy.is_empty() || !supports_tcp_ping(outbound.info().kind) {
+        return outbound;
+    }
+    let Some(server) = parse_tcp_ping_addr(&outbound.info().addr) else {
+        return outbound;
+    };
+    Arc::new(TcpPingOutbound {
+        inner: outbound,
+        egress: Egress::new(&def.name, &def.common),
+        server,
+    })
+}
+
+struct TcpPingOutbound {
+    inner: Arc<dyn Outbound>,
+    egress: Egress,
+    server: Address,
+}
+
+#[async_trait]
+impl Outbound for TcpPingOutbound {
+    fn info(&self) -> &OutboundInfo {
+        self.inner.info()
+    }
+
+    fn rematch(&self) -> Option<&Rematch> {
+        self.inner.rematch()
+    }
+
+    async fn connect(&self, cx: &DialCx<'_>, dst: &Address) -> io::Result<BoxStream> {
+        self.inner.connect(cx, dst).await
+    }
+
+    async fn associate(
+        &self,
+        cx: &DialCx<'_>,
+        hint: &Address,
+    ) -> io::Result<Arc<dyn PacketSession>> {
+        self.inner.associate(cx, hint).await
+    }
+
+    async fn associate_target<'a>(
+        &self,
+        cx: &DialCx<'_>,
+        target: UdpTarget<&'a Address>,
+    ) -> io::Result<(Arc<dyn PacketSession>, UdpTarget<&'a Address>)> {
+        self.inner.associate_target(cx, target).await
+    }
+
+    fn multi_destination_udp(&self) -> bool {
+        self.inner.multi_destination_udp()
+    }
+
+    fn dials_here(&self, network: Network) -> bool {
+        self.inner.dials_here(network)
+    }
+
+    fn reset_sessions(&self) {
+        self.inner.reset_sessions();
+    }
+
+    fn link_changed(&self) {
+        self.inner.link_changed();
+    }
+
+    async fn resolve_udp(&self, cx: &DialCx<'_>, host: &str) -> Option<io::Result<UdpIp>> {
+        self.inner.resolve_udp(cx, host).await
+    }
+
+    async fn tcp_ping(&self, cx: &DialCx<'_>) -> Option<io::Result<()>> {
+        if cx.env.mesh_policy(&self.server).is_some() {
+            return None;
+        }
+        let proxy_cx = DialCx::new(cx.env, Initiator::Proxy, cx.deadline);
+        let opts = self.egress.sock_opts(cx.env);
+        Some(
+            dial_tcp(&proxy_cx, &self.server, self.egress.version(), &opts)
+                .await
+                .map(|_| ()),
+        )
     }
 }
 
@@ -56,5 +180,32 @@ fn build_kind(def: &ProxyDef, ctx: &BuildCtx) -> Result<Arc<dyn Outbound>, Build
         ProxyKind::Ssh(opts) => crate::ssh::build(def, opts, ctx),
         ProxyKind::ShadowQuic(opts) => crate::shadowquic::build(def, opts, ctx),
         ProxyKind::Mieru(opts) => crate::mieru::build(def, opts, ctx),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tcp_ping_addr_parses_v4_v6_and_domain_and_rejects_port_zero() {
+        assert!(parse_tcp_ping_addr("1.2.3.4:443").is_some());
+        assert!(parse_tcp_ping_addr("[2001:db8::1]:8443").is_some());
+        assert!(parse_tcp_ping_addr("node.example.com:443").is_some());
+        assert!(parse_tcp_ping_addr("1.2.3.4:0").is_none());
+        assert!(parse_tcp_ping_addr(":443").is_none());
+        assert!(parse_tcp_ping_addr("no-port").is_none());
+    }
+
+    #[test]
+    fn tcp_ping_kinds_exclude_udp_only_and_builtins() {
+        assert!(supports_tcp_ping(OutboundKind::Miu));
+        assert!(supports_tcp_ping(OutboundKind::Snell));
+        assert!(supports_tcp_ping(OutboundKind::AnyTls));
+        assert!(supports_tcp_ping(OutboundKind::Vless));
+        assert!(!supports_tcp_ping(OutboundKind::Hysteria2));
+        assert!(!supports_tcp_ping(OutboundKind::Tuic));
+        assert!(!supports_tcp_ping(OutboundKind::WireGuard));
+        assert!(!supports_tcp_ping(OutboundKind::Direct));
     }
 }
