@@ -2,9 +2,11 @@ use std::io;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use concord_common::outbound::Rematch;
+use concord_common::packet::UdpTarget;
 use concord_common::{
     Address, BoxStream, DialCx, Initiator, Network, Outbound, OutboundInfo, OutboundKind,
-    PacketSession, Rematch, UdpIp, UdpTarget,
+    PacketSession, UdpIp,
 };
 use concord_config::proxy::{ProxyDef, ProxyKind};
 use concord_net::dial_tcp;
